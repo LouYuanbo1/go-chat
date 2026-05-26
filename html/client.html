@@ -1,0 +1,391 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Go-Chat - WebSocket 聊天室</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+    <style>
+        .scrollbar-hide::-webkit-scrollbar {
+            display: none;
+        }
+        .scrollbar-hide {
+            -ms-overflow-style: none;
+            scrollbar-width: none;
+        }
+        .msg-bubble {
+            max-width: 70%;
+            word-wrap: break-word;
+        }
+        .user-avatar {
+            background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+        }
+        .unread-badge {
+            position: absolute;
+            top: -4px;
+            right: -4px;
+        }
+    </style>
+</head>
+<body class="bg-gradient-to-br from-slate-900 via-purple-900 to-slate-900 min-h-screen">
+    <div class="flex justify-center items-center min-h-screen p-4">
+        <div class="bg-slate-800/90 backdrop-blur-xl rounded-2xl shadow-2xl w-full max-w-4xl h-[80vh] flex flex-col overflow-hidden">
+            <!-- 顶部导航栏 -->
+            <div class="bg-gradient-to-r from-purple-600 to-indigo-600 px-6 py-4 flex items-center justify-between">
+                <div class="flex items-center gap-3">
+                    <div class="w-10 h-10 rounded-full bg-white/20 flex items-center justify-center">
+                        <i class="fas fa-comments text-white text-xl"></i>
+                    </div>
+                    <div>
+                        <h1 class="text-white font-bold text-lg">Go-Chat</h1>
+                        <p class="text-white/70 text-sm">WebSocket 实时聊天室</p>
+                    </div>
+                </div>
+                <div class="flex items-center gap-4">
+                    <div class="flex items-center gap-2">
+                        <span class="w-3 h-3 bg-green-400 rounded-full animate-pulse"></span>
+                        <span class="text-white/80 text-sm">在线</span>
+                    </div>
+                    <div class="bg-white/20 rounded-full px-3 py-1">
+                        <span id="currentUser" class="text-white text-sm font-medium">@加载中...</span>
+                    </div>
+                </div>
+            </div>
+
+            <div class="flex flex-1 overflow-hidden">
+                <!-- 左侧消息区域 -->
+                <div class="flex-1 flex flex-col border-r border-slate-700">
+                    <!-- 当前聊天标题 -->
+                    <div class="bg-slate-700/50 px-6 py-3 flex items-center justify-between">
+                        <div class="flex items-center gap-2">
+                        <i class="fas fa-users text-purple-400"></i>
+                        <span id="chatTitle" class="text-white font-medium">群聊</span>
+                    </div>
+                    <span id="onlineCount" class="text-slate-400 text-sm">0 人在线</span>
+                    </div>
+                    
+                    <!-- 消息列表 -->
+                    <div id="msgBox" class="flex-1 overflow-y-auto scrollbar-hide px-6 py-4 space-y-4">
+                        <div class="text-center text-slate-500 text-sm py-4">
+                            <i class="fas fa-comments mr-2"></i>欢迎来到 Go-Chat 聊天室
+                        </div>
+                    </div>
+                    
+                    <!-- 输入区域 -->
+                    <div class="bg-slate-700/50 px-6 py-4">
+                        <div class="flex items-center gap-3">
+                            <input 
+                                type="text" 
+                                id="msgInput" 
+                                placeholder="输入消息，按 Enter 发送..."
+                                class="flex-1 bg-slate-600 border border-slate-500 rounded-xl px-4 py-3 text-white placeholder-slate-400 focus:outline-none focus:border-purple-500 transition-colors"
+                                onkeydown="if(event.keyCode === 13) sendMsg()"
+                            >
+                            <button 
+                                onclick="sendMsg()"
+                                class="bg-gradient-to-r from-purple-600 to-indigo-600 hover:from-purple-500 hover:to-indigo-500 text-white px-6 py-3 rounded-xl font-medium flex items-center gap-2 transition-all transform hover:scale-105"
+                            >
+                                <i class="fas fa-paper-plane"></i>
+                                <span>发送</span>
+                            </button>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- 右侧用户列表 -->
+                <div class="w-64 bg-slate-700/30 flex flex-col">
+                    <div class="px-4 py-3 border-b border-slate-600">
+                        <div class="flex items-center gap-2">
+                            <i class="fas fa-user-friends text-purple-400"></i>
+                            <span class="text-white font-medium">在线用户</span>
+                            <span id="userCountBadge" class="ml-auto bg-purple-600 text-white text-xs px-2 py-0.5 rounded-full">0</span>
+                        </div>
+                    </div>
+                    <div id="userList" class="flex-1 overflow-y-auto scrollbar-hide p-2 space-y-1">
+                        <div class="text-center text-slate-500 text-sm py-4">
+                            <i class="fas fa-spinner fa-spin"></i> 连接中...
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <script>
+        // 从浏览器 URL 中获取 username
+        const params = new URLSearchParams(window.location.search);
+        const username = params.get("username") || "游客" + Math.floor(Math.random() * 1000);
+        
+        // 设置当前用户名显示
+        document.getElementById('currentUser').textContent = '@' + username;
+        
+        // 当前聊天状态
+        let currentChatTitle = '群聊';
+        let currentPrivateChat = null;
+        let onlineUsers = [];
+        
+        // 更新当前聊天标题
+        function updateChatTitle() {
+            document.getElementById('chatTitle').textContent = currentChatTitle;
+        }
+        
+        // 更新在线人数
+        function updateOnlineCount() {
+            document.getElementById('onlineCount').textContent = onlineUsers.length + ' 人在线';
+            document.getElementById('userCountBadge').textContent = onlineUsers.length;
+        }
+        
+        // 连接服务端
+        const ws = new WebSocket("ws://" + window.location.host + "/ws?username=" + encodeURIComponent(username));
+        
+        // 私聊连接（按需创建）
+        let privateWs = null;
+        
+        ws.onopen = function () {
+            console.log("连接成功！当前用户：" + username);
+            addSystemMessage('已成功连接到聊天室');
+        };
+        
+        ws.onclose = function () {
+            addSystemMessage('连接已断开，请刷新页面重新连接');
+            document.getElementById('userList').innerHTML = '<div class="text-center text-red-400 text-sm py-4"><i class="fas fa-exclamation-circle"></i> 连接已断开</div>';
+        };
+        
+        ws.onerror = function (error) {
+            console.error("连接错误:", error);
+            addSystemMessage('连接发生错误');
+        };
+        
+        ws.onmessage = function (evt) {
+            try {
+                const data = JSON.parse(evt.data);
+                
+                if (data.type === 'userlist') {
+                    onlineUsers = data.users || [];
+                    updateUserList();
+                } else if (data.type === 'message') {
+                    if (data.isPrivate) {
+                        // 私聊消息：如果当前正在与该用户私聊，则显示消息；否则显示未读提示
+                        handlePrivateMessageFromGroup(data.from, data.content);
+                    } else {
+                        // 群聊消息
+                        addMessage(data.from, data.content, false);
+                    }
+                }
+            } catch (e) {
+                // 旧格式消息兼容
+                addMessage('系统', evt.data, false);
+            }
+        };
+        
+        // 存储未读消息 { username: [{from, content}, ...] }
+        let unreadMessages = {};
+        
+        // 处理从群聊连接收到的私聊消息
+        function handlePrivateMessageFromGroup(sender, content) {
+            if (currentPrivateChat === sender) {
+                // 当前正在与该用户私聊，直接显示消息
+                addMessage(sender, content, true);
+            } else {
+                // 不在私聊状态，保存未读消息
+                if (!unreadMessages[sender]) {
+                    unreadMessages[sender] = [];
+                }
+                unreadMessages[sender].push({ from: sender, content: content });
+                updateUserList(); // 更新用户列表显示未读消息
+            }
+        }
+        
+        // 更新用户列表
+        function updateUserList() {
+            // 更新在线人数显示
+            updateOnlineCount();
+            
+            const userList = document.getElementById('userList');
+            const filteredUsers = onlineUsers.filter(u => u !== username);
+            
+            if (filteredUsers.length === 0) {
+                userList.innerHTML = '<div class="text-center text-slate-500 text-sm py-4"><i class="fas fa-users"></i> 暂无其他在线用户</div>';
+                return;
+            }
+            
+            userList.innerHTML = filteredUsers.map(user => {
+                const unreadMessagesList = unreadMessages[user] || [];
+                const unreadCount = unreadMessagesList.length;
+                const unreadBadge = unreadCount > 0 ? `
+                    <span class="unread-badge bg-red-500 text-white text-xs w-5 h-5 rounded-full flex items-center justify-center font-bold animate-pulse shadow-lg">
+                        ${unreadCount > 9 ? '9+' : unreadCount}
+                    </span>
+                ` : '';
+                return `
+                    <div class="flex items-center gap-3 p-2 rounded-lg hover:bg-slate-600/50 cursor-pointer transition-colors user-item" onclick="startPrivateChat('${user}')">
+                        <div class="w-9 h-9 rounded-full user-avatar flex items-center justify-center text-white font-medium text-sm">
+                            ${user.charAt(0).toUpperCase()}
+                        </div>
+                        <div class="flex-1 min-w-0">
+                            <p class="text-white text-sm font-medium truncate">${user}</p>
+                            <p class="text-green-400 text-xs">在线</p>
+                        </div>
+                        <div class="relative">
+                            <i class="fas fa-message-circle text-slate-400 hover:text-purple-400 transition-colors"></i>
+                            ${unreadBadge}
+                        </div>
+                    </div>
+                `;
+            }).join('');
+        }
+        
+        // 开始私聊
+        function startPrivateChat(targetUser) {
+            if (currentPrivateChat === targetUser) {
+                // 切换回群聊
+                currentPrivateChat = null;
+                currentChatTitle = '群聊';
+                updateChatTitle();
+                clearMessages();
+                addSystemMessage('已切换到群聊');
+                return;
+            }
+            
+            currentPrivateChat = targetUser;
+            currentChatTitle = '私聊 - ' + targetUser;
+            updateChatTitle();
+            clearMessages();
+            addSystemMessage(`正在与 ${targetUser} 私聊`);
+            
+            // 显示未读消息
+            const pendingMessages = unreadMessages[targetUser] || [];
+            if (pendingMessages.length > 0) {
+                addSystemMessage(`显示 ${pendingMessages.length} 条未读消息:`);
+                pendingMessages.forEach(msg => {
+                    addMessage(msg.from, msg.content, true);
+                });
+            }
+            
+            // 清除该用户的未读消息
+            delete unreadMessages[targetUser];
+            updateUserList();
+            
+            // 建立私聊连接
+            if (privateWs) {
+                privateWs.close();
+            }
+            
+            privateWs = new WebSocket("ws://" + window.location.host + "/ws/private?from=" + encodeURIComponent(username) + "&to=" + encodeURIComponent(targetUser));
+            
+            privateWs.onopen = function() {
+                console.log("私聊连接建立:", username, "->", targetUser);
+            };
+            
+            privateWs.onmessage = function(evt) {
+                try {
+                    const data = JSON.parse(evt.data);
+                    if (data.type === 'message') {
+                        const sender = data.from === username ? '我' : data.from;
+                        addMessage(sender, data.content, true);
+                    } else if (data.type === 'system') {
+                        addSystemMessage(data.content);
+                    }
+                } catch (e) {
+                    // 旧格式兼容
+                    const message = evt.data;
+                    if (message.startsWith('[' + username + ']')) {
+                        addMessage('我', message.replace('[' + username + '] ', '').replace('悄悄对你说: ', ''), true);
+                    } else if (message.startsWith('[系统]')) {
+                        addSystemMessage(message.replace('[系统] ', ''));
+                    } else {
+                        addMessage(targetUser, message.replace('[' + targetUser + '] 悄悄对你说: ', ''), true);
+                    }
+                }
+            };
+            
+            privateWs.onclose = function() {
+                if (currentPrivateChat === targetUser) {
+                    addSystemMessage('私聊连接已断开');
+                }
+            };
+            
+            privateWs.onerror = function(error) {
+                console.error("私聊连接错误:", error);
+                addSystemMessage('私聊连接发生错误');
+            };
+        }
+        
+        // 添加消息
+        function addMessage(sender, content, isPrivate) {
+            const msgBox = document.getElementById('msgBox');
+            const isMe = sender === '我' || sender === username;
+            
+            const messageElement = document.createElement('div');
+            messageElement.className = `flex ${isMe ? 'justify-end' : 'justify-start'} mb-4`;
+            messageElement.innerHTML = `
+                <div class="flex items-center gap-3 ${isMe ? 'flex-row-reverse' : ''}">
+                    <div class="w-8 h-8 rounded-full user-avatar flex items-center justify-center text-white text-sm flex-shrink-0">
+                        ${sender.charAt(0).toUpperCase()}
+                    </div>
+                    <div class="msg-bubble">
+                        <p class="text-xs text-slate-400 mb-1 ${isMe ? 'text-right' : 'text-left'}">${sender}</p>
+                        <div class="${isMe ? 'bg-gradient-to-r from-purple-600 to-indigo-600 text-white' : 'bg-slate-600 text-white/90'} rounded-2xl px-4 py-2 ${isMe ? 'rounded-br-md' : 'rounded-bl-md'}">
+                            <p class="text-sm">${escapeHtml(content)}</p>
+                        </div>
+                    </div>
+                </div>
+            `;
+            
+            msgBox.appendChild(messageElement);
+            msgBox.scrollTop = msgBox.scrollHeight;
+        }
+        
+        // 添加系统消息
+        function addSystemMessage(content) {
+            const msgBox = document.getElementById('msgBox');
+            const messageElement = document.createElement('div');
+            messageElement.className = 'text-center py-2';
+            messageElement.innerHTML = `
+                <span class="bg-slate-700/50 text-slate-400 text-xs px-4 py-1 rounded-full">
+                    <i class="fas fa-info-circle mr-1"></i>${escapeHtml(content)}
+                </span>
+            `;
+            msgBox.appendChild(messageElement);
+            msgBox.scrollTop = msgBox.scrollHeight;
+        }
+        
+        // 清空消息
+        function clearMessages() {
+            document.getElementById('msgBox').innerHTML = '';
+        }
+        
+        // HTML转义
+        function escapeHtml(text) {
+            const div = document.createElement('div');
+            div.textContent = text;
+            return div.innerHTML;
+        }
+        
+        // 发送消息
+        function sendMsg() {
+            const input = document.getElementById('msgInput');
+            const msg = input.value.trim();
+            
+            if (!msg) return;
+            
+            if (currentPrivateChat && privateWs && privateWs.readyState === WebSocket.OPEN) {
+                privateWs.send(msg);
+                addMessage('我', msg, true);
+            } else {
+                ws.send(msg);
+                addMessage('我', msg, false);
+            }
+            
+            input.value = '';
+            input.focus();
+        }
+        
+        // 页面加载完成后设置焦点
+        document.addEventListener('DOMContentLoaded', function() {
+            document.getElementById('msgInput').focus();
+        });
+    </script>
+</body>
+</html>
